@@ -404,7 +404,12 @@ public final class BuiltinMemory {
             String topic = prior != null
                     ? prior.topic()
                     : com.osscli.knowledge.SessionNotes.topicOf(
-                                    issue.title() + "\n" + (issue.body() == null ? "" : issue.body()),
+                                    issue.title()
+                                            + "\n"
+                                            + (issue.body() == null
+                                                            || com.osscli.knowledge.IssueNotes.openedByABot(issue)
+                                                    ? ""
+                                                    : issue.body()),
                                     repo,
                                     pack.topics())
                             .topic();
