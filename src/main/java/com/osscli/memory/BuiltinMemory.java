@@ -2182,6 +2182,7 @@ public final class BuiltinMemory {
         }
         Files.createDirectories(DIR);
         int filed = 0;
+        int inPlace = 0;
         for (String a : args) {
             Path src = Path.of(a);
             if (!Files.isRegularFile(src)) {
@@ -2189,6 +2190,16 @@ public final class BuiltinMemory {
                 continue;
             }
             Path source = src.toRealPath();
+            Path home = archiveRootHolding(source);
+            if (home != null) {
+                // A note already inside a folder that is indexed is not copied. The copy was a
+                // second note saying the same thing under a dated name, and search returned both:
+                // 251 of the 696 notes in one store were copies of files in the archive beside it.
+                System.out.println("  in place  "
+                        + AppPaths.slashes(home.relativize(source).toString()) + "  (already under " + home + ")");
+                inPlace++;
+                continue;
+            }
             String body = PackNotes.withProvenance(Files.readString(src), Map.of("filed_from", source.toString()));
             // Dated and slugged, so the directory sorts chronologically and two notes with the same
             // title on different days do not collide. Filing the same file twice overwrites rather
@@ -2212,16 +2223,48 @@ public final class BuiltinMemory {
         if (filed > 0) {
             System.out.println();
             System.out.println("  " + count() + " note(s) in " + DIR);
-            System.out.println("  oss memory search \"<terms>\"");
             Path measured = KnowledgePack.load().archive();
             if (!measured.equals(DIR)) {
                 // Said here because this is the moment somebody wonders where their note went.
                 // kb.json names an archive, and it is a fair reading that filing puts notes in it.
                 System.out.println("  (kb.json's archive — " + measured + " — is what coverage measures;");
-                System.out.println("   what you file lives above, and sync --me embeds it)");
+                System.out.println("   what you file lives above)");
             }
         }
-        return filed > 0 ? 0 : 1;
+        if (filed + inPlace > 0) {
+            // Filing used to stop here, and a filed note was invisible to search by meaning until
+            // somebody ran index as well: 392 file commands in one history were followed by 314
+            // index commands typed by hand, and the difference is notes that were never findable.
+            indexTheArchive();
+            System.out.println("  oss memory search \"<terms>\"");
+        }
+        return filed + inPlace > 0 ? 0 : 1;
+    }
+
+    /**
+     * The indexed folder a file already lives in, or null when it lives in none of them.
+     *
+     * <p>The store's own folder does not count: a note written straight into it is still filed the
+     * ordinary way, so that it gets its dated name and its provenance.
+     */
+    static Path archiveRootHolding(Path source) {
+        for (Path root : com.osscli.retrieval.StaleNotes.configuredRoots()) {
+            try {
+                if (!Files.isDirectory(root)) {
+                    continue;
+                }
+                Path real = root.toRealPath();
+                if (real.equals(DIR.toAbsolutePath().normalize()) || Files.isSameFile(real, DIR)) {
+                    continue;
+                }
+                if (source.startsWith(real) && ArchiveNotes.notInsideADotDirectory(real, source)) {
+                    return real;
+                }
+            } catch (IOException e) {
+                // A root that cannot be resolved cannot be shown to hold the file, so it is filed.
+            }
+        }
+        return null;
     }
 
     /**
@@ -2391,22 +2434,25 @@ public final class BuiltinMemory {
             System.err.println("error  search for what? oss memory search \"<terms>\"");
             return 2;
         }
-        List<Note> notes = load();
-        if (notes.isEmpty()) {
-            System.out.println("  nothing filed yet — oss memory file <path.md>");
-            return 0;
-        }
-
         // With the model present this asks the same corpus 'pick' asks, rather than keeping a
         // private opinion about the same notes. Two commands ranking one set of notes by two
         // different methods is how they come to disagree about the user's own writing -- and it
         // read as the model doing nothing, since 'memory search' said "shared terms" no matter
         // what was installed.
+        //
+        // Asked before the notes are read from disk: the index already holds every passage, and
+        // reading four thousand files to learn only how many there are cost seconds per search.
         if (com.osscli.retrieval.Embeddings.isReady()) {
-            Integer done = searchByMeaning(query, notes.size());
+            Integer done = searchByMeaning(query);
             if (done != null) {
                 return done;
             }
+        }
+
+        List<Note> notes = load();
+        if (notes.isEmpty()) {
+            System.out.println("  nothing filed yet — oss memory file <path.md>");
+            return 0;
         }
 
         TextIndex ix = new TextIndex();
@@ -2421,26 +2467,55 @@ public final class BuiltinMemory {
         }
         ix.build();
 
-        List<TextIndex.Hit> hits = ix.search(query, 8);
-        if (hits.isEmpty()) {
-            System.out.println("  no note mentions those terms (" + notes.size() + " searched)");
-            return 0;
-        }
         // Ranked by passage, reported by note. Printing every passage listed the same file three
         // times at three scores under a heading that said "note(s)" -- which reads as three
         // separate pieces of writing when it is one, and pushes the other matches off the list.
         Map<String, TextIndex.Hit> best = new LinkedHashMap<>();
-        for (TextIndex.Hit h : hits) {
+        // A note named by the number asked for comes first whatever its terms score, for the
+        // reason NamedNumbers gives; the same rule the ranking by meaning applies.
+        List<String> numbers = com.osscli.retrieval.NamedNumbers.in(query);
+        java.util.Set<String> named = new java.util.LinkedHashSet<>();
+        // The note that is the pull request asked for, then at most half a list of notes that
+        // only carry its number, so an incidental number cannot crowd out what the terms found.
+        for (boolean identified : new boolean[] {true, false}) {
+            for (Note n : notes) {
+                String file = fileNameOf(n.name);
+                if (named.size() < (identified ? RESULTS : RESULTS / 2)
+                        && com.osscli.retrieval.NamedNumbers.namedBy(file, numbers)
+                        && com.osscli.retrieval.NamedNumbers.identifiedBy(file, numbers) == identified) {
+                    named.add(n.name);
+                    best.put(n.name, new TextIndex.Hit(n.name + "#0", n.title, 1.0));
+                }
+            }
+        }
+        for (TextIndex.Hit h : ix.search(query, RESULTS)) {
             String file = h.id().substring(0, h.id().lastIndexOf('#'));
+            if (named.contains(file)) {
+                continue;
+            }
             TextIndex.Hit seen = best.get(file);
             if (seen == null || h.score() > seen.score()) {
                 best.put(file, h);
             }
         }
-        System.out.println("  " + best.size() + " of " + notes.size() + " note(s), by shared terms");
+        if (best.isEmpty()) {
+            System.out.println("  no note mentions those terms (" + notes.size() + " searched)");
+            return 0;
+        }
+        System.out.println("  " + Math.min(best.size(), RESULTS) + " of " + notes.size() + " note(s), "
+                + (named.isEmpty() ? "" : named.size() + " named " + String.join(" ", numbers) + ", the rest ")
+                + "by shared terms");
         System.out.println();
+        int shown = 0;
         for (Map.Entry<String, TextIndex.Hit> e : best.entrySet()) {
-            System.out.printf("  %.2f  %s%n", e.getValue().score(), e.getKey());
+            if (shown++ >= RESULTS) {
+                break;
+            }
+            if (named.contains(e.getKey())) {
+                System.out.printf("  %s  %s%n", NAMED_MARK, e.getKey());
+            } else {
+                System.out.printf("  %.2f  %s%n", e.getValue().score(), e.getKey());
+            }
             if (!e.getValue().title().isBlank()) {
                 System.out.println("        " + e.getValue().title());
             }
@@ -2448,15 +2523,36 @@ public final class BuiltinMemory {
         return 0;
     }
 
+    /** How many notes a search shows. */
+    private static final int RESULTS = 8;
+
+    /** Stands where the score would, for a note that is the answer by name rather than by rank. */
+    private static final String NAMED_MARK = "name";
+
     /**
-     * Rank by meaning, through the shared corpus.
+     * Below this, the nearest passage is the least unrelated one rather than a match.
      *
-     * <p>Returns null when the corpus cannot answer -- no model after all, or nothing of ours in it --
+     * <p>Every nearest-neighbour search has a nearest neighbour. Asked about a subject the store
+     * holds nothing on, this printed eight notes at 0.37 to 0.42 in exactly the shape of eight
+     * answers; notes that were genuinely about the question scored 0.60 and up on the same store.
+     * The results are still shown -- a paraphrase of a real sentence can score 0.41 -- but they are
+     * no longer shown without saying so.
+     */
+    static final double CLOSE_MATCH = 0.50;
+
+    private static String fileNameOf(String name) {
+        return name.substring(name.lastIndexOf('/') + 1);
+    }
+
+    /**
+     * Rank by number named and then by meaning, through the shared passage index.
+     *
+     * <p>Returns null when the index cannot answer -- no model after all, or nothing of ours in it --
      * so the caller falls through to term search rather than reporting an empty result. An empty
      * answer and a missing capability look identical to the person reading them, and only one of
      * them means "there is nothing here".
      */
-    private static Integer searchByMeaning(String query, int noteCount) {
+    private static Integer searchByMeaning(String query) {
         try {
             if (!com.osscli.retrieval.Embeddings.isReady()) {
                 return null;
@@ -2472,24 +2568,50 @@ public final class BuiltinMemory {
             // A whole note was also one vector, and the model reads about two hundred words of it,
             // so a long note was represented by its front matter. NoteRetriever scores passages and
             // keeps the best one per note, which is what the review path has always done.
-            List<com.osscli.model.PromptContextChunk> hits;
+            List<com.osscli.retrieval.NoteRetriever.Found> hits;
             try (com.osscli.ui.Live live = com.osscli.ui.Live.start("reading what you have written")) {
                 live.step("comparing the query against every passage");
                 // The floor the search path has always used, not the review path's. Quoting a note
                 // into a review unasked wants 0.50; answering somebody who typed a question wants
                 // what the store has, and a paraphrase of a real sentence scores 0.41 here.
-                hits = com.osscli.retrieval.NoteRetriever.retrieveFor(
-                        query, 8, null, com.osscli.retrieval.Corpus.RELEVANCE_FLOOR);
+                hits = com.osscli.retrieval.NoteRetriever.search(
+                        query, RESULTS, com.osscli.retrieval.Corpus.RELEVANCE_FLOOR);
             }
             if (hits.isEmpty()) {
                 return null;
             }
+            long named = hits.stream()
+                    .filter(h -> h.match() == com.osscli.retrieval.NoteRetriever.Match.NAMED)
+                    .count();
+            long mentioning = hits.stream()
+                    .filter(h -> h.match() == com.osscli.retrieval.NoteRetriever.Match.MENTIONED)
+                    .count();
+            String numbers = String.join(" ", com.osscli.retrieval.NamedNumbers.in(query));
+            String how = named + mentioning == 0
+                    ? "by meaning"
+                    : (named > 0 ? named + " named " + numbers + ", " : "")
+                            + (mentioning > 0 ? mentioning + " mentioning " + numbers + ", " : "")
+                            + (named + mentioning < hits.size() ? "the rest by meaning" : "none by meaning alone");
             long indexed = com.osscli.storage.SqliteStorage.embeddedNoteCount();
-            System.out.println(
-                    "  " + hits.size() + " of " + (indexed > 0 ? indexed : noteCount) + " note(s), by meaning");
+            System.out.println("  " + hits.size() + " of " + indexed + " note(s), " + how);
+            double closest = hits.stream()
+                    .mapToDouble(h -> h.passage().relevanceScore())
+                    .max()
+                    .orElse(0);
+            if (named + mentioning == 0 && closest < CLOSE_MATCH) {
+                System.out.printf(
+                        "  no close match — the nearest scores %.2f, so read these as loosely related%n", closest);
+            }
             System.out.println();
-            for (com.osscli.model.PromptContextChunk h : hits) {
-                System.out.printf("  %.2f  %s%n", h.relevanceScore(), h.sourceRef());
+            for (com.osscli.retrieval.NoteRetriever.Found found : hits) {
+                com.osscli.model.PromptContextChunk h = found.passage();
+                String why =
+                        switch (found.match()) {
+                            case NAMED -> "  " + com.osscli.ui.Out.faint("named " + numbers);
+                            case MENTIONED -> "  " + com.osscli.ui.Out.faint("mentions " + numbers);
+                            case MEANING -> "";
+                        };
+                System.out.printf("  %.2f  %s%s%n", h.relevanceScore(), h.sourceRef(), why);
                 String line = firstLineOf(h.content());
                 if (!line.isBlank()) {
                     System.out.println("        " + line);

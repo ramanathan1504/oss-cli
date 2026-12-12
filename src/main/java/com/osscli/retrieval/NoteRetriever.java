@@ -130,4 +130,201 @@ public final class NoteRetriever {
             return List.of();
         }
     }
+
+    /** Why a passage answered a search: its note is named by the number asked for, it mentions it, or it is close in meaning. */
+    public enum Match {
+        NAMED,
+        MENTIONED,
+        MEANING
+    }
+
+    /** One search answer and the reason it is one. */
+    public record Found(PromptContextChunk passage, Match match) {}
+
+    /** A number found in more passages than this distinguishes none of them, and is left to meaning. */
+    static final int COMMON_NUMBER = 400;
+
+    /**
+     * Answers a typed search: notes named by a number in the query first, then passages that
+     * mention it, then everything else by meaning.
+     *
+     * <p>Meaning alone cannot find a note by its number -- see {@link NamedNumbers} -- and a number
+     * is what a maintainer most often has in hand. The three kinds are kept in that order rather
+     * than blended into one score, because a note called {@code pr-04270} is the answer to
+     * {@code pr 4270} however its passages happen to embed, and a blended score would have to be
+     * tuned until it said so.
+     *
+     * <p>Returns empty when the model is absent or nothing is indexed, so the caller can fall back
+     * to term search.
+     */
+    public static List<Found> search(String queryText, int limit, double threshold) {
+        if (queryText == null || queryText.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<SqliteStorage.ChatChunk> chunks = SqliteStorage.loadPersonalChatChunkVectors();
+            if (chunks.isEmpty()) {
+                return List.of();
+            }
+            double[] queryVector = Embeddings.embed(queryText, m -> LOGGER.debug("{}", m));
+            if (queryVector == null) {
+                return List.of();
+            }
+
+            List<String> numbers = NamedNumbers.in(queryText);
+            List<Candidate> ranked =
+                    choose(rank(chunks, queryVector, numbers, passagesMentioning(numbers), threshold), numbers, limit);
+
+            List<Found> found = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (Candidate c : ranked) {
+                SqliteStorage.ChatChunk ch = c.chunk();
+                String passage = SqliteStorage.loadPersonalChatChunkContent(ch.filePath(), ch.chunkIndex());
+                if (passage == null || passage.isBlank() || !seen.add(passage.strip())) {
+                    continue;
+                }
+                String label = SqliteStorage.loadPersonalChatFileName(ch.filePath());
+                found.add(new Found(
+                        new PromptContextChunk(
+                                "chat_memory",
+                                (label == null ? ch.filePath() : label) + " (passage " + (ch.chunkIndex() + 1) + ")",
+                                passage,
+                                c.score(),
+                                ContextRetriever.estimateTokens(passage),
+                                true),
+                        c.match()));
+            }
+            return found;
+        } catch (Exception e) {
+            LOGGER.debug("Note search unavailable: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** One note's best passage for a search, before its text has been read. */
+    record Candidate(SqliteStorage.ChatChunk chunk, double score, Match match) {}
+
+    /**
+     * Orders every note for a search: named, then mentioning, then close enough in meaning.
+     *
+     * <p>Apart from the storage on purpose, so the order can be tested without a model or a
+     * database. A note that is named or mentioned is kept whatever it scores; the floor applies
+     * only to notes with nothing but meaning to recommend them.
+     *
+     * @param mentioning passages holding a number from the query, as {@code path#index}
+     */
+    static List<Candidate> rank(
+            List<SqliteStorage.ChatChunk> chunks,
+            double[] queryVector,
+            List<String> numbers,
+            Set<String> mentioning,
+            double threshold) {
+        Map<String, SqliteStorage.ChatChunk> best = new HashMap<>();
+        Map<String, Double> bestScore = new HashMap<>();
+        Map<String, SqliteStorage.ChatChunk> bestMention = new HashMap<>();
+        Map<String, Double> bestMentionScore = new HashMap<>();
+        for (SqliteStorage.ChatChunk ch : chunks) {
+            double sim = ContextRetriever.similarity(queryVector, ch.vector());
+            keepBetter(best, bestScore, ch, sim);
+            if (mentioning.contains(key(ch.filePath(), ch.chunkIndex()))) {
+                keepBetter(bestMention, bestMentionScore, ch, sim);
+            }
+        }
+        List<Candidate> ranked = new ArrayList<>();
+        for (String file : best.keySet()) {
+            boolean mentioned = bestMention.containsKey(file);
+            SqliteStorage.ChatChunk shown = mentioned ? bestMention.get(file) : best.get(file);
+            double score = mentioned ? bestMentionScore.get(file) : bestScore.get(file);
+            if (NamedNumbers.namedBy(nameOf(file), numbers)) {
+                ranked.add(new Candidate(shown, score, Match.NAMED));
+            } else if (mentioned) {
+                ranked.add(new Candidate(shown, score, Match.MENTIONED));
+            } else if (score >= threshold) {
+                ranked.add(new Candidate(shown, score, Match.MEANING));
+            }
+        }
+        Set<String> names = new HashSet<>();
+        for (Candidate c : ranked) {
+            names.add(nameOf(c.chunk().filePath()).toLowerCase(java.util.Locale.ROOT));
+        }
+        // A filed copy beside its original is one note answering twice, which reads as two sources
+        // agreeing. The original stays: it is the one somebody edits.
+        ranked.removeIf(c -> {
+            String original = NamedNumbers.withoutFiledDay(nameOf(c.chunk().filePath()));
+            return original != null && names.contains(original.toLowerCase(java.util.Locale.ROOT));
+        });
+        ranked.sort(Comparator.comparing((Candidate c) -> c.match().ordinal())
+                .thenComparing(c -> !NamedNumbers.identifiedBy(nameOf(c.chunk().filePath()), numbers))
+                .thenComparing(Comparator.comparingDouble(Candidate::score).reversed())
+                .thenComparing(c -> c.chunk().filePath()));
+        return ranked;
+    }
+
+    /**
+     * The results to show, leaving room for meaning beside a number that is only carried.
+     *
+     * <p>A note that <em>is</em> the pull request asked for goes first without limit. Notes that
+     * merely hold the number -- in their name or in a passage -- may take the list only as far as
+     * half of it while there are notes close in meaning waiting: a number in a query is sometimes
+     * incidental, and eight notes that happen to contain it are then eight wrong answers.
+     */
+    static List<Candidate> choose(List<Candidate> ranked, List<String> numbers, int limit) {
+        List<Candidate> identified = new ArrayList<>();
+        List<Candidate> carrying = new ArrayList<>();
+        List<Candidate> meaning = new ArrayList<>();
+        for (Candidate c : ranked) {
+            if (c.match() == Match.MEANING) {
+                meaning.add(c);
+            } else if (c.match() == Match.NAMED
+                    && NamedNumbers.identifiedBy(nameOf(c.chunk().filePath()), numbers)) {
+                identified.add(c);
+            } else {
+                carrying.add(c);
+            }
+        }
+        List<Candidate> out = new ArrayList<>(identified.subList(0, Math.min(identified.size(), limit)));
+        int room = limit - out.size();
+        int kept = Math.min(meaning.size(), limit / 2);
+        out.addAll(carrying.subList(0, Math.min(carrying.size(), Math.max(room - kept, 0))));
+        out.addAll(meaning.subList(0, Math.min(meaning.size(), limit - out.size())));
+        return out;
+    }
+
+    private static void keepBetter(
+            Map<String, SqliteStorage.ChatChunk> chunk,
+            Map<String, Double> score,
+            SqliteStorage.ChatChunk candidate,
+            double sim) {
+        Double prev = score.get(candidate.filePath());
+        if (prev == null || sim > prev) {
+            score.put(candidate.filePath(), sim);
+            chunk.put(candidate.filePath(), candidate);
+        }
+    }
+
+    private static Set<String> passagesMentioning(List<String> numbers) throws java.sql.SQLException {
+        Set<String> out = new HashSet<>();
+        for (String number : numbers) {
+            List<SqliteStorage.Passage> holding = SqliteStorage.passagesContaining(number, COMMON_NUMBER);
+            if (holding.size() > COMMON_NUMBER) {
+                continue;
+            }
+            for (SqliteStorage.Passage p : holding) {
+                if (NamedNumbers.mentions(p.content(), number)) {
+                    out.add(key(p.filePath(), p.chunkIndex()));
+                }
+            }
+        }
+        return out;
+    }
+
+    static String key(String filePath, int chunkIndex) {
+        return filePath + "#" + chunkIndex;
+    }
+
+    /** The last segment of a stored path, whichever separator the machine that stored it used. */
+    private static String nameOf(String filePath) {
+        int cut = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+        return cut < 0 ? filePath : filePath.substring(cut + 1);
+    }
 }

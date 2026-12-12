@@ -1397,6 +1397,33 @@ public class SqliteStorage {
         }
     }
 
+    /** One stored passage, by where it is and what it says. */
+    public record Passage(String filePath, int chunkIndex, String content) {}
+
+    /**
+     * Passages whose text holds these characters, at most {@code cap + 1} of them.
+     *
+     * <p>One more than the cap on purpose: the caller asked for a bound because a string found in
+     * thousands of passages distinguishes none of them, and the extra row is how it tells "exactly
+     * the cap" from "more than I was willing to read".
+     */
+    public static List<Passage> passagesContaining(String text, int cap) throws SQLException {
+        List<Passage> out = new ArrayList<>();
+        String sql = "SELECT file_path, chunk_index, content FROM personal_chat_chunk "
+                + "WHERE instr(content, ?) > 0 LIMIT ?;";
+        try (Connection conn = DatabaseManager.getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, text);
+            ps.setInt(2, cap + 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Passage(rs.getString(1), rs.getInt(2), rs.getString(3)));
+                }
+            }
+        }
+        return out;
+    }
+
     public static String loadPersonalChatFileName(String filePath) throws SQLException {
         String sql = "SELECT file_name FROM personal_chat_memory WHERE file_path = ?;";
         try (Connection conn = DatabaseManager.getConnection();
