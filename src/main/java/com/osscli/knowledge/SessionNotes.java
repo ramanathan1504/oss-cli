@@ -414,6 +414,14 @@ public final class SessionNotes {
         return lower.startsWith(Enrichment.PREAMBLE.toLowerCase(Locale.ROOT))
                 || lower.startsWith("base directory for this skill")
                 || lower.startsWith("you are ")
+                // Three more prompts written for a model, each of which titled dozens of notes
+                // identically: a scheduled job's standing instruction (38 notes), a harness
+                // relaying the request it was started with (25), and a helper told which file to
+                // read (22). A title shared by 38 notes finds none of them.
+                || lower.startsWith("you maintain ")
+                || lower.startsWith("you will ")
+                || lower.startsWith("[workflow harness")
+                || lower.startsWith("read /")
                 || lower.startsWith("read-only triage for")
                 || lower.startsWith("caveat:")
                 || lower.startsWith("<system-reminder")

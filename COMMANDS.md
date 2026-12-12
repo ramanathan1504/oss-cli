@@ -826,9 +826,9 @@ useful, and on a laptop the honest default is the deterministic path plus `oss l
 under a shorter name:
 
 ```bash
-oss memory file notes.md      # keep a note
+oss memory file notes.md      # keep a note, and read it into the corpus
 oss memory track              # keep every note a repository carries, and know when they drift
-oss memory index              # read it into the corpus
+oss memory index              # read everything else into the corpus, and drop what has gone
 oss memory search "…"         # find it again, by meaning
 oss memory map                # which notes touch which topic
 oss memory coverage           # what you have covered, and what you have not

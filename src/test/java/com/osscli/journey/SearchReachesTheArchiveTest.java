@@ -88,4 +88,95 @@ class SearchReachesTheArchiveTest {
         assertTrue(ran.all().contains("real"), ran.all());
         assertTrue(!ran.all().contains(".git"), "git internals are not writing:\n" + ran.all());
     }
+
+    @Test
+    @DisplayName("a search by number finds the note with that number in its name")
+    void aNumberFindsTheNoteNamedByIt(@TempDir Path home, @TempDir Path work) throws Exception {
+        Path archive = work.resolve("archive");
+        Files.createDirectories(home);
+        Files.writeString(
+                home.resolve("kb.json"),
+                "{\n  \"archive\": \"" + archive.toAbsolutePath().toString().replace("\\", "\\\\") + "\"\n}\n",
+                StandardCharsets.UTF_8);
+        Path projects = archive.resolve("Projects/owner-name");
+        Files.createDirectories(projects);
+        // Named by the number and saying nothing a term search could match "pr 4270" against:
+        // the padded number is a different token, and "pr" is two letters.
+        Files.writeString(
+                projects.resolve("pr-04270-apply-the-filter.md"),
+                "---\ntitle: Apply the deserialization filter in the test appender\n---\n\n"
+                        + "The filter was skipped on one path.\n",
+                StandardCharsets.UTF_8);
+        for (int i = 0; i < 12; i++) {
+            Files.writeString(
+                    projects.resolve("review-" + i + ".md"),
+                    "# Review " + i + "\n\nA pr about something else, pr after pr, number 4270" + i + ".\n",
+                    StandardCharsets.UTF_8);
+        }
+
+        Journey.Ran ran = Journey.ossAtHome(home, work, work.resolve("fakehome"), "memory", "search", "pr 4270");
+
+        assertEquals(0, ran.code(), ran.all());
+        String first =
+                ran.out().lines().filter(l -> l.contains(".md")).findFirst().orElse("");
+        assertTrue(first.contains("pr-04270-apply-the-filter.md"), "the note named 4270 was not first:\n" + ran.all());
+    }
+
+    @Test
+    @DisplayName("filing a note that already lives in the archive does not make a second copy of it")
+    void filingFromTheArchiveLeavesItInPlace(@TempDir Path home, @TempDir Path work) throws Exception {
+        Path archive = work.resolve("archive");
+        Files.createDirectories(home);
+        Files.writeString(
+                home.resolve("kb.json"),
+                "{\n  \"archive\": \"" + archive.toAbsolutePath().toString().replace("\\", "\\\\") + "\"\n}\n",
+                StandardCharsets.UTF_8);
+        Path note = archive.resolve("Projects/security/key-usage-guide.md");
+        Files.createDirectories(note.getParent());
+        Files.writeString(note, "# Key usage guide\n\nThe signing subkey asks for a PIN.\n", StandardCharsets.UTF_8);
+
+        Journey.Ran filed = Journey.ossAtHome(home, work, work.resolve("fakehome"), "memory", "file", note.toString());
+
+        assertEquals(0, filed.code(), filed.all());
+        assertTrue(filed.all().contains("in place"), filed.all());
+        Path store = home.resolve("memory");
+        try (var copies = Files.walk(store)) {
+            assertEquals(
+                    0,
+                    copies.filter(p -> p.getFileName().toString().endsWith(".md"))
+                            .count(),
+                    "one note, two files, and search answered with both");
+        }
+
+        Journey.Ran found =
+                Journey.ossAtHome(home, work, work.resolve("fakehome"), "memory", "search", "signing subkey PIN");
+        assertEquals(0, found.code(), found.all());
+        assertEquals(
+                1,
+                found.out().lines().filter(l -> l.contains("key-usage-guide")).count(),
+                found.all());
+    }
+
+    @Test
+    @DisplayName("a note from outside every indexed folder is still copied in when filed")
+    void filingFromOutsideStillCopies(@TempDir Path home, @TempDir Path work) throws Exception {
+        Path archive = work.resolve("archive");
+        Files.createDirectories(archive);
+        Files.createDirectories(home);
+        Files.writeString(
+                home.resolve("kb.json"),
+                "{\n  \"archive\": \"" + archive.toAbsolutePath().toString().replace("\\", "\\\\") + "\"\n}\n",
+                StandardCharsets.UTF_8);
+        Path note = work.resolve("elsewhere/scratch.md");
+        Files.createDirectories(note.getParent());
+        Files.writeString(note, "# Scratch\n\nWorked out on the train.\n", StandardCharsets.UTF_8);
+
+        Journey.Ran filed = Journey.ossAtHome(home, work, work.resolve("fakehome"), "memory", "file", note.toString());
+
+        assertEquals(0, filed.code(), filed.all());
+        try (var copies = Files.list(home.resolve("memory"))) {
+            assertEquals(
+                    1, copies.filter(p -> p.toString().endsWith("-scratch.md")).count(), filed.all());
+        }
+    }
 }

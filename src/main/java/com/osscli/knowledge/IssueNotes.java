@@ -250,6 +250,26 @@ public final class IssueNotes {
         return frontmatterFor(issue, repo, filedUnder, tags, allRoles, state, stamp) + body;
     }
 
+    /** Stands in for a description an automated account generated. */
+    static final String BOT_DESCRIPTION =
+            "(opened by an automated account; its generated description is at the link above and is not kept)";
+
+    /**
+     * Whether an automated account opened this.
+     *
+     * <p>A dependency bot's description is the release notes of whatever it is bumping: thousands
+     * of words about somebody else's project, filed as the user's own knowledge. Notes like that
+     * were ten kilobytes at the median, were sorted into topics by words from a changelog, and were
+     * named by coverage as the strongest evidence of subjects the user had never written about.
+     * What people said on the thread is still kept; that part is theirs.
+     */
+    public static boolean openedByABot(Issue issue) {
+        return issue != null
+                && issue.user() != null
+                && issue.user().login() != null
+                && issue.user().login().endsWith("[bot]");
+    }
+
     /** What the archive's copy of one item looks like below its frontmatter. */
     static String body(
             Issue issue, String repo, List<String> discussion, Set<String> tags, Set<String> roles, String state) {
@@ -297,9 +317,11 @@ public final class IssueNotes {
         sb.append("---\n\n");
         sb.append("## The Problem (What & Where)\n\n");
         sb.append(
-                        issue.body() == null || issue.body().isBlank()
-                                ? "(filed with no description)"
-                                : issue.body().strip())
+                        openedByABot(issue)
+                                ? BOT_DESCRIPTION
+                                : issue.body() == null || issue.body().isBlank()
+                                        ? "(filed with no description)"
+                                        : issue.body().strip())
                 .append("\n\n");
         if (discussion != null && !discussion.isEmpty()) {
             // The reasoning is in the exchange, not in any one message, so the thread is kept in

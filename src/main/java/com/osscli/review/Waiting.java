@@ -126,7 +126,7 @@ public final class Waiting {
      * whichever request happened to finish fourth.
      */
     public static Result read(String repoFilter, String me, Progress progress) {
-        List<ReviewLedger.Row> rows = ReviewLedger.read();
+        List<ReviewLedger.Row> rows = recorded();
         List<ReviewLedger.Row> wanted = new ArrayList<>();
         for (ReviewLedger.Row r : rows) {
             if (repoFilter == null || repoFilter.isBlank() || r.repo.equalsIgnoreCase(repoFilter.trim())) {
@@ -158,6 +158,27 @@ public final class Waiting {
     }
 
     /**
+     * Every review on record: the ledger, then the review notes in the archive it does not hold.
+     *
+     * <p>The ledger wins where both name a pull request, because its row carries the commit the
+     * review was made at and a note does not.
+     */
+    static List<ReviewLedger.Row> recorded() {
+        List<ReviewLedger.Row> rows = new ArrayList<>(ReviewLedger.read());
+        java.util.Set<String> held = new java.util.HashSet<>();
+        for (ReviewLedger.Row r : rows) {
+            held.add(r.repo.toLowerCase(java.util.Locale.ROOT) + "#" + r.pr);
+        }
+        for (ReviewLedger.Row r :
+                ArchiveReviews.rows(com.osscli.memory.KnowledgePack.load().archive())) {
+            if (held.add(r.repo.toLowerCase(java.util.Locale.ROOT) + "#" + r.pr)) {
+                rows.add(r);
+            }
+        }
+        return rows;
+    }
+
+    /**
      * One row's reads. Null when the pull request cannot be read.
      *
      * <p>Called from several threads at once, which is safe because everything it touches is either
@@ -173,7 +194,8 @@ public final class Waiting {
         boolean merged = pull.path("merged_at").asText("").length() > 0;
         String head = pull.path("head").path("sha").asText("");
         String title = pull.path("title").asText("");
-        boolean pushed = !head.isEmpty() && !head.equals(r.head);
+        // A review taken from a note has no commit recorded, and "differs from nothing" is not a push.
+        boolean pushed = !head.isEmpty() && !r.head.isEmpty() && !head.equals(r.head);
 
         Said last = lastWord(r.repo, r.pr);
         String lastBy = last == null ? "" : last.by;

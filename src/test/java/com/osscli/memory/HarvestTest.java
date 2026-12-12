@@ -63,6 +63,49 @@ class HarvestTest {
     }
 
     @Test
+    @DisplayName("a bot's generated description is not filed as knowledge; what people said is")
+    void aBotsDescriptionIsNotKept() {
+        // A dependency bot's description is the release notes of what it bumps. Those notes were
+        // ten kilobytes at the median and were named by coverage as evidence of subjects nobody
+        // here had written about.
+        String url = "https://github.com/owner/name/pull/430";
+        Issue bump = new Issue(
+                430,
+                "Bump the minor group with 3 updates",
+                "Release notes: SpEL gains a new operator. Reactive Streams 1.0.5.",
+                "closed",
+                1,
+                null,
+                null,
+                null,
+                List.of(),
+                new com.osscli.model.User("dependabot[bot]"),
+                null,
+                url);
+        String filed = note(bump, List.of("**@someone** — safe to merge, the build is green"));
+
+        assertFalse(filed.contains("SpEL"), filed);
+        assertTrue(filed.contains("safe to merge"), "the thread is still theirs");
+        assertTrue(filed.contains("opened by @dependabot[bot]"), filed);
+
+        Issue person = new Issue(
+                431,
+                "t",
+                "A real description.",
+                "open",
+                0,
+                null,
+                null,
+                null,
+                List.of(),
+                new com.osscli.model.User("someone"),
+                null,
+                url);
+        assertTrue(note(person, List.of()).contains("A real description."));
+        assertFalse(com.osscli.knowledge.IssueNotes.openedByABot(issue(7, url, "t", List.of())));
+    }
+
+    @Test
     @DisplayName("an item with no url is filed as unknown rather than as yours")
     void missingUrlIsNotGuessed() {
         assertEquals("unknown", BuiltinMemory.repositoryOf(issue(7, null, "t", List.of())));
