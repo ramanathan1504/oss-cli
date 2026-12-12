@@ -295,7 +295,7 @@ which five are invisible.
 
 ## Database
 
-`CURRENT_SCHEMA_VERSION` in `DatabaseManager` (17). A fresh database runs the real
+`CURRENT_SCHEMA_VERSION` in `DatabaseManager` (19). A fresh database runs the real
 migrations rather than being stamped at the current version — it used to be
 stamped, drifted, and shipped new installs missing three tables. `SchemaTest`
 names every expected table in a list so adding one without updating it fails.

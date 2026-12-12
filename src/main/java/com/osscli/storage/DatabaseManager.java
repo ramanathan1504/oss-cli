@@ -32,7 +32,7 @@ public class DatabaseManager {
 
     private static final Logger LOGGER = LogManager.getLogger(DatabaseManager.class);
     // private static final String DB_URL = "jdbc:sqlite:data/issue_intelligence.db";
-    private static final int CURRENT_SCHEMA_VERSION = 18;
+    private static final int CURRENT_SCHEMA_VERSION = 19;
 
     /**
      * How long a statement waits for a lock before giving up.
@@ -607,8 +607,88 @@ public class DatabaseManager {
                 }
                 LOGGER.info("  {} note(s) named the session they came from.", filled);
             }
+        },
+
+        // Migration 19: passage vectors are packed, not spelled out
+        new Migration() {
+            @Override
+            public int getTargetVersion() {
+                return 19;
+            }
+
+            /**
+             * Rewrites every passage vector from JSON text to packed floats.
+             *
+             * <p>See {@link PackedVector} for what the text cost. The column keeps its name and its
+             * declared type -- SQLite stores a blob in it without complaint -- so this is a change
+             * to what the rows hold rather than to the table, and it is a schema version all the
+             * same: a build from before this would read a packed vector as text and fail to parse
+             * it, and the version is what makes that build refuse the store instead.
+             *
+             * <p>Rows are read and rewritten a page at a time rather than held in memory, because
+             * the text being replaced is half a gigabyte on a store of any age.
+             */
+            @Override
+            public void execute(Connection conn) throws SQLException {
+                LOGGER.info("Upgrading database schema to Version 19 (packed passage vectors)...");
+                if (!tableExists(conn, "personal_chat_chunk")) {
+                    return;
+                }
+                int[] done = packPassageVectors(conn);
+                LOGGER.info("  {} passage vector(s) packed, {} left as text.", done[0], done[1]);
+            }
         }
     };
+
+    /**
+     * Packs every passage vector still stored as text. Returns how many were packed and how many
+     * could not be read as a vector and were left.
+     *
+     * <p>Safe to run twice: a packed row is no longer text, so the second pass finds nothing.
+     */
+    static int[] packPassageVectors(Connection conn) throws SQLException {
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        int packed = 0;
+        int unreadable = 0;
+        long after = 0;
+        boolean more = true;
+        // A page of rowids at a time, each page read to the end before it is written, so
+        // no cursor is open over rows that are being rewritten underneath it.
+        while (more) {
+            java.util.List<Long> ids = new java.util.ArrayList<>();
+            java.util.List<byte[]> vectors = new java.util.ArrayList<>();
+            more = false;
+            try (PreparedStatement read = conn.prepareStatement("SELECT rowid, vector FROM personal_chat_chunk "
+                    + "WHERE rowid > ? AND typeof(vector) = 'text' AND vector != '' ORDER BY rowid LIMIT 2000;")) {
+                read.setLong(1, after);
+                try (ResultSet rs = read.executeQuery()) {
+                    while (rs.next()) {
+                        more = true;
+                        after = rs.getLong(1);
+                        try {
+                            vectors.add(PackedVector.pack(mapper.readValue(rs.getString(2), double[].class)));
+                            ids.add(after);
+                        } catch (java.io.IOException e) {
+                            // Left as it is: the reader still understands text, and a
+                            // row that was never a vector is not made one by guessing.
+                            unreadable++;
+                        }
+                    }
+                }
+            }
+            try (PreparedStatement write =
+                    conn.prepareStatement("UPDATE personal_chat_chunk SET vector = ? WHERE rowid = ?;")) {
+                for (int i = 0; i < ids.size(); i++) {
+                    write.setBytes(1, vectors.get(i));
+                    write.setLong(2, ids.get(i));
+                    write.addBatch();
+                }
+                write.executeBatch();
+            }
+            packed += ids.size();
+        }
+        return new int[] {packed, unreadable};
+    }
 
     /** The schema version this build knows how to run. Read by {@code doctor} and the release guard. */
     public static int currentSchemaVersion() {

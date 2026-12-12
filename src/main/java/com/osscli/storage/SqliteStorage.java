@@ -1257,7 +1257,7 @@ public class SqliteStorage {
                     ps.setString(1, filePath);
                     ps.setInt(2, i);
                     ps.setString(3, passages.get(i));
-                    ps.setString(4, MAPPER.writeValueAsString(v));
+                    ps.setBytes(4, PackedVector.pack(v));
                     ps.setString(5, embeddingModel);
                     ps.setInt(6, v == null ? 0 : v.length);
                     ps.addBatch();
@@ -1354,7 +1354,9 @@ public class SqliteStorage {
         // The tier lives on the note, not the passage: one note is one provenance, and a column on
         // both would be two places to disagree. LEFT JOIN so a passage whose note row is missing is
         // still returned rather than silently dropped from retrieval.
-        String sql = "SELECT c.file_path, c.chunk_index, c.vector, m.tier "
+        // typeof, because a row written before vectors were packed still holds JSON text and the
+        // two cannot be told apart by their bytes: a packed vector may begin with any byte at all.
+        String sql = "SELECT c.file_path, c.chunk_index, c.vector, typeof(c.vector) AS stored, m.tier "
                 + "FROM personal_chat_chunk c LEFT JOIN personal_chat_memory m ON m.file_path = c.file_path "
                 + "WHERE c.vector IS NOT NULL AND c.vector != '' AND c.embedding_model = ?;";
         try (Connection conn = DatabaseManager.getConnection();
@@ -1365,7 +1367,9 @@ public class SqliteStorage {
                     out.add(new ChatChunk(
                             rs.getString("file_path"),
                             rs.getInt("chunk_index"),
-                            MAPPER.readValue(rs.getString("vector"), double[].class),
+                            "blob".equals(rs.getString("stored"))
+                                    ? PackedVector.unpack(rs.getBytes("vector"))
+                                    : MAPPER.readValue(rs.getString("vector"), double[].class),
                             Tier.of(rs.getString("tier"), Tier.KNOWLEDGE)));
                 }
             }
