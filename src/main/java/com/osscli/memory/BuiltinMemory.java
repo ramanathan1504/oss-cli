@@ -607,7 +607,7 @@ public final class BuiltinMemory {
         int respected = 0;
         try (com.osscli.ui.Live live = com.osscli.ui.Live.start("filing")) {
             for (com.osscli.knowledge.Curriculum.Item item : items) {
-                live.step(item.subject() + " · " + item.area());
+                live.tick(item.subject() + " · " + item.area());
                 if (dryRun) {
                     continue;
                 }
@@ -711,7 +711,7 @@ public final class BuiltinMemory {
         java.util.Map<String, Integer> byTopic = new java.util.TreeMap<>();
         try (com.osscli.ui.Live live = com.osscli.ui.Live.start("reading your history")) {
             for (com.osscli.knowledge.Contributions.Landing l : landed) {
-                live.step("PR " + l.pr() + " — " + l.subject());
+                live.tick("PR " + l.pr() + " — " + l.subject());
                 com.osscli.knowledge.Contributions.Conversation talk = null;
                 if (gh != null && l.pr() > 0 && !repo.isBlank()) {
                     talk = com.osscli.knowledge.Contributions.conversationOn(gh, repo, l.pr());

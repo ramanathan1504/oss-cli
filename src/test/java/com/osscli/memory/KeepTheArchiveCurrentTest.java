@@ -140,7 +140,18 @@ class KeepTheArchiveCurrentTest {
     private static void commit(Path repo, String message) throws Exception {
         Files.writeString(repo.resolve("file.txt"), message + "\n", StandardCharsets.UTF_8);
         git(repo, "add", "file.txt");
-        git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", message);
+        git(
+                repo,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                message);
     }
 
     /**

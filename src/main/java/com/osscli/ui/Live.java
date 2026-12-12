@@ -141,6 +141,19 @@ public final class Live implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Update the line for one item of many, without leaving a line behind when nothing can redraw.
+     *
+     * <p>{@link #step} in plain mode prints, which is right for a handful of stages and wrong for a
+     * loop: one scheduled run walked 620 areas and wrote 620 lines to its log, every morning, until
+     * the log was 32,000 lines of the same list. A terminal shows each item pass on one line; a log
+     * gets the title and the verdict, which is all it could ever use.
+     */
+    public Live tick(String what) {
+        status.set(what == null ? "" : what);
+        return this;
+    }
+
     private void spin() {
         int i = 0;
         while (running.get()) {
