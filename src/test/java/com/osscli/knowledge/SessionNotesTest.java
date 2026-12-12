@@ -267,6 +267,25 @@ class SessionNotesTest {
     }
 
     @Test
+    @DisplayName("a prompt written for a model never titles the session it started")
+    void promptsForAModelAreNotTitles() {
+        // Three prompts titled 85 notes between them, identically within each group: a scheduled
+        // job's standing instruction, a harness relaying a request, and a helper told what to read.
+        for (String prompt : List.of(
+                "You maintain one living triage note for the project and update it on every run.",
+                "You will be given a diff and must report every defect in it.",
+                "[Workflow harness — user request] The harness relays, verbatim and indented below, the request.",
+                "Read /private/tmp/work/brief.md and do what it says, then report back.")) {
+            List<Sessions.Turn> turns =
+                    List.of(you(prompt + "\n\nwhy does RollingFileAppender skip the first rollover"));
+
+            String title = SessionNotes.titleOf(turns, "fallback");
+
+            assertTrue(title.contains("RollingFileAppender"), prompt + " -> " + title);
+        }
+    }
+
+    @Test
     @DisplayName("a pull request named in prose counts, not only one named in a link")
     void barePullRequestNumbers() {
         assertTrue(
