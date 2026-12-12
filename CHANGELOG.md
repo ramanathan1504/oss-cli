@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.11.0
+
+_2026-12-12_
+
+- Memory/search exact and file indexes (#261)
+
+
 ## 4.10.6
 
 _2026-10-22_
