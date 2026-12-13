@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.11.1
+
+_2026-12-13_
+
+- memory/session id keys (#263)
+- Memory/search exact and file indexes (#261)
+
+
 ## 4.11.0
 
 _2026-12-12_
