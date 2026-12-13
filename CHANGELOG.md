@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.12.0
+
+_2026-12-13_
+
+- upgrade/what an upgrade leaves behind (#265)
+
+
 ## 4.11.1
 
 _2026-12-13_
