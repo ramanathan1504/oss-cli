@@ -57,7 +57,10 @@ public record Provenance(String sessions, String tool) {
      * <p>Four spellings, because two note kinds grew separately: a note filed from one session
      * carries {@code session:} and {@code tool:}, while a running log holds many and carries
      * {@code sessions:} and {@code tools:}. Both are read here so that neither has to change to be
-     * understood.
+     * understood. A PR review or triage note carries {@code claude_session_id:}, and a Claude memory
+     * file nests {@code originSessionId:} under {@code metadata:}; both name Claude Code sessions.
+     * An id there may be followed by a remark in brackets, such as {@code (bulk backfill)}, which
+     * is dropped: kept, it would be read as part of the id, or as an id of its own.
      */
     public static Provenance of(String content) {
         if (content == null || !content.startsWith("---")) {
@@ -69,13 +72,20 @@ public record Provenance(String sessions, String tool) {
         }
         Set<String> sessions = new LinkedHashSet<>();
         Set<String> tools = new LinkedHashSet<>();
+        boolean claude = false;
         for (String line : content.substring(3, end).split("\n")) {
             String lower = line.toLowerCase(Locale.ROOT);
             if (lower.startsWith("session:") || lower.startsWith("sessions:")) {
                 add(sessions, line.substring(line.indexOf(':') + 1));
+            } else if (lower.startsWith("claude_session_id:") || lower.strip().startsWith("originsessionid:")) {
+                add(sessions, line.substring(line.indexOf(':') + 1).replaceAll("\\([^)]*\\)", ""));
+                claude = true;
             } else if (lower.startsWith("tool:") || lower.startsWith("tools:")) {
                 add(tools, line.substring(line.indexOf(':') + 1));
             }
+        }
+        if (claude && tools.isEmpty()) {
+            tools.add("claude-code");
         }
         if (sessions.isEmpty() && tools.isEmpty()) {
             return NONE;

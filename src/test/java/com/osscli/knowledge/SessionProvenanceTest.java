@@ -145,6 +145,16 @@ class SessionProvenanceTest {
         assertEquals(
                 "aaaa-1111", Provenance.of("---\nsession: \"aaaa-1111\"\n---\n").sessions());
 
+        Provenance review = Provenance.of("---\nkind: pr-review\nclaude_session_id: aaaa-1111, bbbb-2222\n---\n");
+        assertEquals("aaaa-1111, bbbb-2222", review.sessions());
+        assertEquals("claude-code", review.tool());
+        Provenance memory =
+                Provenance.of("---\nname: x\nmetadata:\n  type: feedback\n  originSessionId: cccc-3333\n---\n");
+        assertEquals("cccc-3333", memory.sessions());
+        assertEquals("claude-code", memory.tool());
+        Provenance remarked = Provenance.of(
+                "---\nclaude_session_id: aaaa-1111 (review 1, follow-ups 1–3), bbbb-2222 (bulk backfill)\n---\n");
+        assertEquals("aaaa-1111, bbbb-2222", remarked.sessions());
         assertFalse(Provenance.of("---\ntitle: mine\n---\n").present());
         assertFalse(Provenance.of("no frontmatter at all").present());
     }
