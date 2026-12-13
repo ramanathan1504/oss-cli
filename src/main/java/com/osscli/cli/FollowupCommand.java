@@ -155,7 +155,7 @@ public class FollowupCommand implements Callable<Integer> {
             // a report whose rows move between runs cannot be diffed against yesterday's.
             java.util.List<Loaded> loaded = com.osscli.util.Parallel.map(wanted, this::load, done -> {
                 if (live != null) {
-                    live.step(done + " of " + wanted.size() + " — " + wanted.get(done - 1).repo + "#"
+                    live.tick(done + " of " + wanted.size() + " — " + wanted.get(done - 1).repo + "#"
                             + wanted.get(done - 1).pr);
                 }
             });

@@ -40,6 +40,8 @@ public class HubCommand implements Callable<Integer> {
     @Option(names = "--all", description = "Include the ones where the ball is not in your court")
     boolean all;
 
+    private static final int UNREAD_NAMED = 10;
+
     private String me = "";
 
     @Override
@@ -53,7 +55,7 @@ public class HubCommand implements Callable<Integer> {
         // passes Progress.SILENT for the same call, because a browser has no line to overwrite.
         com.osscli.ui.Live live = com.osscli.ui.Live.start("reading recorded review(s)");
         Waiting.Result result =
-                Waiting.read(repo, me, (done, total, what) -> live.step(done + " of " + total + " — " + what));
+                Waiting.read(repo, me, (done, total, what) -> live.tick(done + " of " + total + " — " + what));
 
         if (result.nothingRecorded()) {
             live.done("nothing recorded");
@@ -83,6 +85,12 @@ public class HubCommand implements Callable<Integer> {
             // pull requests as "private, deleted, or no token" -- three explanations, all wrong,
             // each of which sends the reader hunting for a problem they do not have.
             Out.note(result.unreachable() + " unreachable — " + com.osscli.github.Reachability.whyUnreadable());
+            // Named, because a count cannot be acted on: a pull request deleted upstream stays
+            // unreachable for ever, and the only way to stop being told is to know which note names it.
+            result.unread().stream().limit(UNREAD_NAMED).forEach(r -> Out.item("  " + r.repo + "#" + r.pr));
+            if (result.unreachable() > UNREAD_NAMED) {
+                Out.item("  … and " + (result.unreachable() - UNREAD_NAMED) + " more");
+            }
         }
         return 0;
     }

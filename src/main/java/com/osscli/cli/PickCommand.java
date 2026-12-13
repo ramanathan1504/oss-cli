@@ -48,7 +48,7 @@ public class PickCommand implements Callable<Integer> {
             Suggestions.Result r = Suggestions.read(repo, limit, issuesOnly, new Suggestions.Progress() {
                 @Override
                 public void step(int done, int total) {
-                    live.step("scored " + done + " of " + total);
+                    live.tick("scored " + done + " of " + total);
                 }
 
                 @Override

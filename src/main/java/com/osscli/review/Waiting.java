@@ -94,10 +94,14 @@ public final class Waiting {
         }
     }
 
-    /** Both lists, and what could not be read. */
-    public record Result(List<Item> onYou, List<Item> onThem, int checked, int unreachable) {
+    /** Both lists, and the recorded reviews that could not be read. */
+    public record Result(List<Item> onYou, List<Item> onThem, int checked, List<ReviewLedger.Row> unread) {
         public boolean nothingRecorded() {
             return checked == 0 && onYou.isEmpty() && onThem.isEmpty();
+        }
+
+        public int unreachable() {
+            return unread.size();
         }
     }
 
@@ -134,7 +138,7 @@ public final class Waiting {
             }
         }
         if (wanted.isEmpty()) {
-            return new Result(List.of(), List.of(), 0, 0);
+            return new Result(List.of(), List.of(), 0, List.of());
         }
 
         List<Item> fetched = com.osscli.util.Parallel.map(
@@ -144,17 +148,18 @@ public final class Waiting {
 
         List<Item> yours = new ArrayList<>();
         List<Item> theirs = new ArrayList<>();
-        int unreachable = 0;
-        for (Item it : fetched) {
+        List<ReviewLedger.Row> unread = new ArrayList<>();
+        for (int i = 0; i < fetched.size(); i++) {
+            Item it = fetched.get(i);
             if (it == null) {
-                unreachable++;
+                unread.add(wanted.get(i));
                 continue;
             }
             (it.onYou() ? yours : theirs).add(it);
         }
         yours.sort(Comparator.comparing((Item i) -> i.lastAt()).reversed());
         theirs.sort(Comparator.comparing((Item i) -> i.lastAt()).reversed());
-        return new Result(yours, theirs, wanted.size(), unreachable);
+        return new Result(yours, theirs, wanted.size(), unread);
     }
 
     /**

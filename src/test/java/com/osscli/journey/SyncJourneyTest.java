@@ -77,7 +77,7 @@ class SyncJourneyTest {
 
             // hub reads the same ledger. Two commands, one record: if they disagree, the one you
             // did not run is the one that is wrong, and you would never find out.
-            Journey.Ran hub = Journey.oss(home, work, "hub");
+            Journey.Ran hub = Journey.oss(home, work, "hub", "--all");
             assertEquals(0, hub.code(), hub.all());
             assertTrue(
                     hub.all().contains("812") || hub.all().contains("owner/name"),
