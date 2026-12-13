@@ -157,6 +157,7 @@ public class ServeCommand implements Callable<Integer> {
         server.createContext("/api/ask", this::handleAsk);
         server.setExecutor(askPool());
         server.start();
+        stopWhenReplaced(OwnBuild.running());
 
         String url = "http://localhost:" + port + "/";
         Out.title("oss serve");
@@ -181,6 +182,37 @@ public class ServeCommand implements Callable<Integer> {
         // exit the JVM and take the server with it.
         Thread.currentThread().join();
         return 0;
+    }
+
+    private static final long REPLACED_CHECK_MS = 30_000;
+
+    /**
+     * Ends this process once the build it runs has been replaced or removed.
+     *
+     * <p>Exiting is the whole remedy: launchd and systemd both start the service again, and what
+     * they start is {@code oss} as found on the PATH, which an upgrade has already pointed at the
+     * new build. Run by hand, it says why it stopped.
+     */
+    private static void stopWhenReplaced(OwnBuild build) {
+        if (build == null) {
+            return;
+        }
+        Thread watch = new Thread(
+                () -> {
+                    while (!build.replaced()) {
+                        try {
+                            Thread.sleep(REPLACED_CHECK_MS);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                    System.err.println("  oss was upgraded or removed while this page was running, so it has stopped.");
+                    System.err.println("  oss serve   starts the page again on the build now installed");
+                    System.exit(0);
+                },
+                "own-build-watch");
+        watch.setDaemon(true);
+        watch.start();
     }
 
     // ---------------------------------------------------------------- handlers ---

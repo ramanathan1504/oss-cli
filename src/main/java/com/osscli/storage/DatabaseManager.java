@@ -32,7 +32,9 @@ public class DatabaseManager {
 
     private static final Logger LOGGER = LogManager.getLogger(DatabaseManager.class);
     // private static final String DB_URL = "jdbc:sqlite:data/issue_intelligence.db";
-    private static final int CURRENT_SCHEMA_VERSION = 19;
+    private static final int CURRENT_SCHEMA_VERSION = 20;
+
+    private static final long COMPACT_ABOVE_FREE_BYTES = 32L * 1_048_576;
 
     /**
      * How long a statement waits for a lock before giving up.
@@ -637,8 +639,65 @@ public class DatabaseManager {
                 int[] done = packPassageVectors(conn);
                 LOGGER.info("  {} passage vector(s) packed, {} left as text.", done[0], done[1]);
             }
+        },
+
+        // Migration 20: sessions are read again, under the keys a note may now name them by
+        new Migration() {
+            @Override
+            public int getTargetVersion() {
+                return 20;
+            }
+
+            /**
+             * Reads the sessions of every note again from the text already stored.
+             *
+             * <p>{@link com.osscli.model.Provenance} learned two more keys and to drop a remark
+             * after an id, and a note is only read again when its file changes. Without this, a
+             * note written before the rule changed keeps the answer the old rule gave it, which
+             * for a review note was no session at all. Nothing about the tables changes; the
+             * version is what makes it happen once.
+             */
+            @Override
+            public void execute(Connection conn) throws SQLException {
+                LOGGER.info("Upgrading database schema to Version 20 (sessions read again from each note)...");
+                if (!tableExists(conn, "personal_chat_memory")) {
+                    return;
+                }
+                LOGGER.info("  {} note(s) now name a different session than before.", rereadSessions(conn));
+            }
         }
     };
+
+    /**
+     * Sets every note's sessions and tool to what its stored text says now, and returns how many
+     * changed.
+     *
+     * <p>Safe to run twice: the second pass finds every row already in agreement.
+     */
+    static int rereadSessions(Connection conn) throws SQLException {
+        int changed = 0;
+        try (PreparedStatement read =
+                        conn.prepareStatement("SELECT file_path, content, sessions, tool FROM personal_chat_memory;");
+                PreparedStatement write = conn.prepareStatement(
+                        "UPDATE personal_chat_memory SET sessions = ?, tool = ? WHERE file_path = ?;");
+                ResultSet rs = read.executeQuery()) {
+            while (rs.next()) {
+                com.osscli.model.Provenance from = com.osscli.model.Provenance.of(rs.getString(2));
+                String sessions = rs.getString(3) == null ? "" : rs.getString(3);
+                String tool = rs.getString(4) == null ? "" : rs.getString(4);
+                if (from.sessions().equals(sessions) && from.tool().equals(tool)) {
+                    continue;
+                }
+                write.setString(1, from.sessions());
+                write.setString(2, from.tool());
+                write.setString(3, rs.getString(1));
+                write.addBatch();
+                changed++;
+            }
+            write.executeBatch();
+        }
+        return changed;
+    }
 
     /**
      * Packs every passage vector still stored as text. Returns how many were packed and how many
@@ -951,6 +1010,9 @@ public class DatabaseManager {
                     currentVersion = migration.getTargetVersion();
                 }
             }
+            if (!(runningFromBuildOutput() && AppPaths.isDefaultBaseDir())) {
+                compactIfSparse(conn);
+            }
 
         } catch (SQLException e) {
             // This used to log and return, so a database that had failed to initialise let the
@@ -959,6 +1021,58 @@ public class DatabaseManager {
             // scrolls past inside a command which then continues is worse than no warning.
             LOGGER.error("Database schema initialization failed: {}", e.getMessage(), e);
             throw new IllegalStateException("could not initialise the database at " + AppPaths.DB_PATH, e);
+        }
+    }
+
+    /**
+     * Rewrites the database file when a fifth or more of it is free pages, and says whether it did.
+     *
+     * <p>A migration that shrinks rows leaves the survivors scattered among the pages it freed, and
+     * SQLite never moves them back together by itself. Packing the passage vectors left one 1.2 GB
+     * store with 36% of its pages free and an older one with 30%. On the first, reading every
+     * vector took 4.5 s, and 0.3 s once the file was rewritten to 736 MB; a search reads every
+     * vector, so it took 17 s instead of 2.
+     *
+     * <p>Asked on every start and not only after a migration, because a store that was migrated by
+     * a build without this is already at the new version and will never migrate again. Small files
+     * are left alone: there the scattering costs nothing and the rewrite is only noise.
+     *
+     * <p>Another process holding the file is not an error. The rewrite is skipped, and the next
+     * start asks again. A development build never rewrites the real store, for the same reason it
+     * never migrates it.
+     */
+    static boolean compactIfSparse(Connection conn) {
+        try (Statement stmt = conn.createStatement()) {
+            long pages = pragma(stmt, "page_count");
+            long free = pragma(stmt, "freelist_count");
+            long pageSize = pragma(stmt, "page_size");
+            if (free * pageSize < COMPACT_ABOVE_FREE_BYTES || free * 5 < pages) {
+                return false;
+            }
+            // No waiting for the file: a harvest can hold it for minutes, and every other command
+            // started meanwhile would otherwise sit out the whole busy timeout before doing its work.
+            stmt.execute("PRAGMA busy_timeout = 0;");
+            LOGGER.info(
+                    "Compacting the database: {} MB of its {} MB is unused...",
+                    free * pageSize / 1_048_576,
+                    pages * pageSize / 1_048_576);
+            stmt.execute("VACUUM;");
+            return true;
+        } catch (SQLException e) {
+            LOGGER.debug("Database not compacted this time: {}", e.getMessage());
+            return false;
+        } finally {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("PRAGMA busy_timeout = " + BUSY_TIMEOUT_MS + ";");
+            } catch (SQLException ignored) {
+                LOGGER.debug("Busy timeout not restored on a connection that is about to close.");
+            }
+        }
+    }
+
+    private static long pragma(Statement stmt, String name) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("PRAGMA " + name + ";")) {
+            return rs.next() ? rs.getLong(1) : 0;
         }
     }
 

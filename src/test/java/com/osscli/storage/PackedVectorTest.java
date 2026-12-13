@@ -140,4 +140,53 @@ class PackedVectorTest {
                 .orElseThrow()
                 .vector();
     }
+
+    @Test
+    @DisplayName("sessions are read again from stored text, and only rows that disagree are written")
+    void sessionsAreReadAgain() throws Exception {
+        String sql = "INSERT OR REPLACE INTO personal_chat_memory (file_path, file_name, last_modified, content,"
+                + " vector, embedding_model, embedding_dim, sessions, tool) VALUES (?, ?, 0, ?, '[]', 'm', 0, ?, ?);";
+        try (Connection conn = DatabaseManager.getConnection();
+                Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("DELETE FROM personal_chat_memory WHERE file_path LIKE '/notes/reread-%';");
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                String[][] rows = {
+                    {"none", "---\nclaude_session_id: aaaa-1111\n---\n", null, null},
+                    {
+                        "remark",
+                        "---\nclaude_session_id: bbbb-2222 (review 1, follow-up 2)\n---\n",
+                        "bbbb-2222 (review 1",
+                        ""
+                    },
+                    {"right", "---\nsession: cccc-3333\ntool: codex\n---\n", "cccc-3333", "codex"},
+                    {"plain", "---\ntitle: mine\n---\n", null, null}
+                };
+                for (String[] row : rows) {
+                    ps.setString(1, "/notes/reread-" + row[0] + ".md");
+                    ps.setString(2, "reread-" + row[0] + ".md");
+                    ps.setString(3, row[1]);
+                    ps.setString(4, row[2]);
+                    ps.setString(5, row[3]);
+                    ps.executeUpdate();
+                }
+            }
+
+            DatabaseManager.rereadSessions(conn);
+            int second = DatabaseManager.rereadSessions(conn);
+
+            assertEquals(0, second, "a second pass finds nothing left to change");
+            try (ResultSet rs = stmt.executeQuery("SELECT file_name, sessions, tool FROM personal_chat_memory "
+                    + "WHERE file_path LIKE '/notes/reread-%' ORDER BY file_name;")) {
+                assertTrue(rs.next());
+                assertEquals("aaaa-1111|claude-code", rs.getString(2) + "|" + rs.getString(3));
+                assertTrue(rs.next());
+                assertEquals(null, rs.getString(2), "a note that names no session is left as it was");
+                assertTrue(rs.next());
+                assertEquals("bbbb-2222|claude-code", rs.getString(2) + "|" + rs.getString(3));
+                assertTrue(rs.next());
+                assertEquals("cccc-3333|codex", rs.getString(2) + "|" + rs.getString(3));
+            }
+            stmt.executeUpdate("DELETE FROM personal_chat_memory WHERE file_path LIKE '/notes/reread-%';");
+        }
+    }
 }
