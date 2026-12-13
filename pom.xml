@@ -210,6 +210,14 @@
                             by every test remembering to be.
                         -->
                         <oss.github.api>https://api.invalid</oss.github.api>
+                        <!--
+                            The log file, and only the log file. log4j2.xml reads oss.cli.home,
+                            and a test that logs before the application has set it wrote its lines
+                            into the real store's log: a build's stubbed "Claude rejected the key"
+                            errors sat beside the day's genuine ones. The store itself still
+                            follows OSS_CLI_HOME above and nothing else.
+                        -->
+                        <oss.cli.home>${project.build.directory}/test-home</oss.cli.home>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
