@@ -73,7 +73,7 @@ Every one of these runs on the pull request, and a red one blocks the merge:
 |---|---|
 | `ubuntu · JDK 17` | the suite, and the smoke test against the built jar |
 | `ubuntu · JDK 21` | the same — the shipped archives jlink a 21 runtime, so 21 is what most people execute |
-| `macos-14 · JDK 17` | the same |
+| `macos-15 · JDK 17` | the same |
 | `windows-latest · JDK 17` | the same. The first run of it found six defects, one of them in the product |
 | `site` | the landing page's markup, and that no host outside the CSP is referenced |
 | Distributions | only on a release pull request — the archives are proven **before** the tag exists |
