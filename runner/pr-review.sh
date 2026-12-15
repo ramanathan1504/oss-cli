@@ -47,6 +47,7 @@ OUT=""
 JDK="${BENCH_JDK:-17}"
 FILE_IT=0
 KB="${BENCH_KB_DIR:-$HOME/own repo/knowledge-creator}"
+REDGREEN="${REDGREEN:-$(command -v redgreen 2>/dev/null)}"
 
 # Changes under these paths force a full reactor build: they can break any
 # module, so a scoped build proves nothing.
@@ -75,6 +76,10 @@ Options:
   --3x                use the 3.x clone (~/apache/log4j-main)
   --clone PATH        local clone to work in
   -h, --help          this
+
+Steps 10-11 are run by redgreen (https://github.com/ramanathan1504/redgreen).
+Put it on the PATH or name it in $REDGREEN; without it those two steps are
+skipped and the summary says so.
 EOF
 }
 
@@ -457,8 +462,10 @@ echo "$POLLUTION" > "$OUT/10-pollution.txt"
 # The check a human cannot do by reading: put the PR's tests on the base commit
 # WITHOUT its production change, and see whether anything actually goes red.
 # A test that passes here asserts that the code loads, not that it was fixed.
-RG_ARGS="$MVN_COMMON ${BUILD_ARGS:+-pl $MODULES -am} -Dspotless.skip=true -Dsurefire.failIfNoSpecifiedTests=false"
-[ -n "$TESTCLASSES" ] && RG_ARGS="$RG_ARGS -Dtest=$TESTCLASSES"
+# One implementation, not two: this script used to stage red and green itself,
+# and that copy died on a PR that deletes a test file (#4280) while redgreen
+# already handled it. redgreen picks the modules and the test classes.
+RG_ARGS="$MVN_COMMON -Dspotless.skip=true"
 
 RED_KIND=""; GREEN_RC=1
 if [ $BUILD_RC -ne 0 ]; then
@@ -473,35 +480,47 @@ elif [ -z "$TESTS" ]; then
 elif [ -z "$MAINS" ]; then
     RED_KIND="no-fix"
     warn "10/11  RED skipped — the PR changes no main sources (test- or docs-only)."
+elif [ -z "$REDGREEN" ]; then
+    RED_KIND="no-redgreen"
+    warn "10/11  RED skipped — redgreen is not on the PATH (https://github.com/ramanathan1504/redgreen)"
 else
-    say "10/11  RED — base + the PR's test files only, which must FAIL"
-    ( cd "$WT" && git checkout --quiet --detach "$MERGE_BASE" && git checkout --quiet "$BRANCH" -- $TESTS ) \
-        || die "could not stage the test-only tree"
-    ( cd "$WT" && ./mvnw $RG_ARGS test ) > "$OUT/11-red.log" 2>&1
-    RED_RC=$?
-    # A non-zero exit is not yet a red. Insist on evidence the tests ran and
-    # failed, or that they could not compile against the unfixed sources.
-    if [ $RED_RC -eq 0 ]; then
-        RED_KIND="passed"
-        bad "the tests PASS without the fix — they do not test this change"
-    elif grep -qE 'Tests run:.*(Failures: [1-9]|Errors: [1-9])' "$OUT/11-red.log"; then
-        RED_KIND="assert"
-        ok "tests fail without the fix, as they should"
-        grep -m2 -E 'Tests run:.*(Failures: [1-9]|Errors: [1-9])' "$OUT/11-red.log" | sed 's/^/      /' >&2
-    elif grep -q 'COMPILATION ERROR' "$OUT/11-red.log" && grep -q '/src/test/' "$OUT/11-red.log"; then
-        RED_KIND="compile"
-        ok "the test does not compile without the fix (valid red, but it pins an API, not a behaviour)"
-    else
-        RED_KIND="inconclusive"
-        bad "build failed before the tests ran — not a red; read 11-red.log"
-        grep -m3 -E '^\[ERROR\]' "$OUT/11-red.log" | sed 's/^/      /' >&2
-    fi
+    say "10/11  RED, then 11/11 GREEN — the PR's tests without the fix, then with it"
+    rm -rf "$OUT/redgreen"
+    ( cd "$WT" && "$REDGREEN" --base "$MERGE_BASE" --out "$OUT/redgreen" -- $RG_ARGS ) > "$OUT/11-redgreen.md"
+    RG_RC=$?
+    [ -f "$OUT/redgreen/red.log" ] && mv "$OUT/redgreen/red.log" "$OUT/11-red.log"
+    [ -f "$OUT/redgreen/green.log" ] && mv "$OUT/redgreen/green.log" "$OUT/12-green.log"
+    rmdir "$OUT/redgreen" 2>/dev/null
 
-    say "11/11  GREEN — the fix added back, which must PASS"
-    ( cd "$WT" && git checkout --quiet "$BRANCH" -- $MAINS ) || die "could not stage the fix"
-    ( cd "$WT" && ./mvnw $RG_ARGS test ) > "$OUT/12-green.log" 2>&1
-    GREEN_RC=$?
-    if [ $GREEN_RC -eq 0 ]; then ok "GREEN passed"; else bad "GREEN failed — see 12-green.log"; fi
+    rg_row() { awk -F'|' -v step="$1" '$2 ~ "^ " step " " { gsub(/^ +| +$/, "", $3); print $3; exit }' "$OUT/11-redgreen.md"; }
+    RG_VERDICT="$(sed -n '1s/^## redgreen: //p' "$OUT/11-redgreen.md")"
+    case "$(rg_row RED)" in
+        fail)
+            RED_KIND="assert"
+            ok "tests fail without the fix, as they should"
+            grep -m2 -E 'Tests run:.*(Failures: [1-9]|Errors: [1-9])' "$OUT/11-red.log" | sed 's/^/      /' >&2 ;;
+        "do not compile")
+            RED_KIND="compile"
+            ok "the test does not compile without the fix (valid red, but it pins an API, not a behaviour)" ;;
+        pass)
+            RED_KIND="passed"
+            bad "the tests PASS without the fix — they do not test this change" ;;
+        "the build stopped before the tests ran")
+            RED_KIND="inconclusive"
+            bad "build failed before the tests ran — not a red; read 11-red.log"
+            grep -m3 -E '^\[ERROR\]' "$OUT/11-red.log" | sed 's/^/      /' >&2 ;;
+        *)
+            case "$RG_VERDICT" in
+                "NO TESTS")   RED_KIND="no-tests"; warn "redgreen found no test file in the change" ;;
+                "ONLY TESTS") RED_KIND="no-fix";   warn "redgreen found only test files in the change" ;;
+                *)            RED_KIND="tool-failed"; bad "redgreen stopped (exit $RG_RC) before a verdict — read its message above" ;;
+            esac ;;
+    esac
+    case "$RED_KIND" in
+        assert|compile|passed|inconclusive)
+            [ "$(rg_row GREEN)" = "pass" ] && GREEN_RC=0
+            if [ $GREEN_RC -eq 0 ]; then ok "GREEN passed"; else bad "GREEN failed — see 12-green.log"; fi ;;
+    esac
 fi
 
 # --------------------------------------------------------------- summary ---
@@ -509,12 +528,14 @@ red_cell() {
   case "$RED_KIND" in
     assert)        echo 'fail, as required' ;;
     compile)       echo '**compile error** — valid, but pins an API not a behaviour' ;;
-    passed)        echo '**PASS — the tests do not test the fix**' ;;
+    passed)        echo '**PASS — the tests do not test the fix** (expected for a performance fix or a refactoring)' ;;
     inconclusive)  echo '**inconclusive** — build broke before the tests ran' ;;
     no-tests)      echo '**skipped — the PR ships no tests**' ;;
     no-fix)        echo 'skipped — no main-source change' ;;
     skipped-build) echo 'skipped — the branch does not build' ;;
     skipped-base)  echo 'skipped — no merge base' ;;
+    no-redgreen)   echo '**skipped — redgreen is not installed**' ;;
+    tool-failed)   echo '**did not run** — redgreen stopped before a verdict' ;;
   esac
 }
 {
@@ -538,7 +559,7 @@ red_cell() {
     echo "| source tree clean after tests | $([ -z "$POLLUTION" ] && echo 'yes' || echo '**no — see 10-pollution.txt**') |"
     echo "| **RED** — tests without the fix | $(red_cell) |"
     case "$RED_KIND" in
-      assert|compile) echo "| **GREEN** — tests with the fix | $([ $GREEN_RC -eq 0 ] && echo 'PASS' || echo '**FAIL**') |" ;;
+      assert|compile|passed|inconclusive) echo "| **GREEN** — tests with the fix | $([ $GREEN_RC -eq 0 ] && echo 'PASS' || echo '**FAIL**') |" ;;
     esac
     echo "| port? | $([ $IS_PORT -eq 1 ] && echo yes || echo no) |"
     echo "| changelog files touched | $CHANGELOG_ADDED |"
