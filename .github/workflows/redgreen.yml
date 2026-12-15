@@ -1,0 +1,26 @@
+name: redgreen
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redgreen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  redgreen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - uses: ramanathan1504/redgreen@v0.1.0
