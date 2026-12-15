@@ -463,7 +463,7 @@ echo "$POLLUTION" > "$OUT/10-pollution.txt"
 # WITHOUT its production change, and see whether anything actually goes red.
 # A test that passes here asserts that the code loads, not that it was fixed.
 # One implementation, not two: this script used to stage red and green itself,
-# and that copy died on a PR that deletes a test file (#4280) while redgreen
+# and that copy died on a pull request that deletes a test file while redgreen
 # already handled it. redgreen picks the modules and the test classes.
 RG_ARGS="$MVN_COMMON -Dspotless.skip=true"
 
